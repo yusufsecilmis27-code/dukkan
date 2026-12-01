@@ -312,30 +312,29 @@
 
   // ---------- Veri ----------
   function varsayilan() {
-    const malzemeler = [
-      'Leuchtturm Grande 3 cepli yaprak – 10 adet',
-      'Leuchtturm Grande 3 cepli yaprak – 10 adet',
-      'Leuchtturm Grande 3 cepli yaprak – 5 adet',
-      'Leuchtturm Optima 2 cepli yaprak – 10 adet',
-      'Leuchtturm Optima 2 cepli yaprak – 10 adet',
-      'Leuchtturm Optima 2 cepli yaprak – 10 adet',
-      'Leuchtturm Optima karışık yaprak (5 adet 3 cepli + 5 adet 2 cepli)',
-    ];
-    const simdi = Date.now();
     return {
-      ayarlar: { dolapKom: 0, shopierKom: 0, yuvarla: 5, sayac: { P: 1, M: 8, D: 1 }, sonYedek: 0, yedektenSonraDegisiklik: 0 },
-      urunler: malzemeler.map((ad, i) => ({
-        id: 'u' + simdi + i, lot: 'M-' + String(i + 1).padStart(3, '0'), tur: 'M', baslik: ad,
-        ulke: '', yil: '', deger: '', seriNo: '', kondisyon: '', notlar: '',
-        maliyet: null, shopierFiyat: null, dolapFiyat: null, durum: 'stokta', satis: null, eklenme: simdi,
-      })),
+      ayarlar: { dolapKom: 0, shopierKom: 0, yuvarla: 5, sayac: { P: 1, M: 1, D: 1 }, sonYedek: 0, yedektenSonraDegisiklik: 0, ornekTemizlendi: true },
+      urunler: [],
     };
+  }
+  // Eski sürümün hazır koyduğu 7 dokunulmamış kaydı (M-001…M-007) bir kez temizle
+  function ornekleriTemizle(d) {
+    if (d.ayarlar.ornekTemizlendi) return;
+    const dokunulmamis = (u) => u.tur === 'M' && /^M-00[1-7]$/.test(u.lot) && /^Leuchtturm /.test(u.baslik || '') &&
+      !u.satis && u.durum === 'stokta' && u.maliyet == null && u.shopierFiyat == null && u.dolapFiyat == null && !u.notlar && !u.kondisyon;
+    const once = d.urunler.length;
+    d.urunler = d.urunler.filter((u) => !dokunulmamis(u));
+    if (d.urunler.length !== once && !d.urunler.some((u) => u.tur === 'M')) d.ayarlar.sayac.M = 1;
+    d.ayarlar.ornekTemizlendi = true;
+    localStorage.setItem(KEY, JSON.stringify(d));
   }
   function yukle() {
     let d = null;
     try { const raw = localStorage.getItem(KEY); if (raw) d = JSON.parse(raw); } catch (e) { console.error(e); }
     if (!d) { d = varsayilan(); localStorage.setItem(KEY, JSON.stringify(d)); }
-    return normalle(d);
+    normalle(d);
+    ornekleriTemizle(d);
+    return d;
   }
   function normalle(d) {
     d.ayarlar.sayac = Object.assign({ P: 1, M: 1, D: 1 }, d.ayarlar.sayac);
@@ -449,7 +448,7 @@
 
   function cizListe() {
     const rows = filtrele();
-    if (!rows.length) { $('#liste').innerHTML = `<div class="empty">Burada bir şey yok.</div>`; return; }
+    if (!rows.length) { $('#liste').innerHTML = `<div class="empty">${db.urunler.length ? 'Bu filtrede ürün yok.' : 'Henüz ürün yok. <b>+ Yeni ürün</b> ile ilkini ekle.'}</div>`; return; }
     $('#liste').innerHTML = rows.map((u) => {
       const detay = [katAd(u.tur), u.kondisyon, u.ulke, u.yil, u.deger, u.seriNo && 'Seri ' + u.seriNo].filter(Boolean).map(esc).join(' · ');
       let durum;
