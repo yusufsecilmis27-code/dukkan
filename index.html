@@ -118,6 +118,12 @@
   .katrow .kod { font: 650 13px ui-monospace, Consolas, monospace; text-align: center; background: var(--soft); border-radius: 7px; padding: 8px 0; }
   .katrow .cnt { font-size: 12px; color: var(--muted); }
 
+  .sync { display: inline-flex; align-items: center; gap: 7px; }
+  .syncdot { width: 8px; height: 8px; border-radius: 50%; background: #c9c9c6; }
+  .syncdot.ok { background: var(--ok); }
+  .syncdot.err { background: var(--danger); }
+  .syncdot.busy { background: var(--warn); animation: nabiz 1s infinite; }
+  @keyframes nabiz { 50% { opacity: .3; } }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 10px); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 999px; opacity: 0; transition: .2s; pointer-events: none; font-size: 14px; font-weight: 550; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .fab { display: none; }
@@ -141,6 +147,10 @@
     .item > .actions button { flex: 1; padding: 9px; }
     .grid { grid-template-columns: 1fr; }
     #btnYeniTop { display: none; }
+    #syncYazi { display: none; }
+    .sync { width: 38px; height: 38px; padding: 0; justify-content: center; }
+    .sync { position: relative; }
+    .sync .syncdot { position: absolute; top: 6px; right: 6px; }
     .fab { display: grid; place-items: center; position: fixed; right: 18px; bottom: calc(20px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 50%; font-size: 26px; font-weight: 400; box-shadow: 0 10px 30px rgba(0,0,0,.25); z-index: 6; padding: 0; }
   }
 </style>
@@ -150,10 +160,12 @@
   <div class="wrap">
     <div class="brand"><i></i>Dükkan</div>
     <div class="top-actions">
+      <button class="sync" id="btnSync" title="Senkronize et"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"/></svg><span class="syncdot" id="syncDot"></span><span id="syncYazi">Senkronize et</span></button>
       <button class="primary" id="btnYeniTop">+ Yeni ürün</button>
       <div class="menu">
         <button class="icon ghost" id="btnMenu" aria-label="Menü">⋯</button>
         <div class="menu-list" id="menuList">
+          <button data-act="syncayar">Senkronizasyon ayarları</button>
           <button data-act="yedek">Yedek al</button>
           <button data-act="yukle">Yedek yükle</button>
           <button data-act="csv">Excel'e aktar (CSV)</button>
@@ -292,6 +304,29 @@
   </form>
 </dialog>
 
+<!-- Senkronizasyon -->
+<dialog id="dlgSync">
+  <form method="dialog" id="frmSync">
+    <h2>Senkronizasyon</h2>
+    <p class="hint" style="margin:-8px 0 16px;font-size:13px">Veriler GitHub'daki <b>gizli</b> bir depoda tutulur. Her cihazda bir kere ayarla; sonra telefon ve bilgisayar aynı verileri görür.</p>
+    <div class="grid">
+      <label class="full">Gizli veri deposu (kullanıcı/depo)
+        <input name="repo" placeholder="kullaniciadi/dukkan-veri" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <label class="full">GitHub erişim anahtarı (token)
+        <input name="token" type="password" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="hint">Anahtar sadece bu cihazda saklanır; yedeğe ve GitHub'a gitmez.</div>
+      </label>
+      <div class="full hint" id="syncDurum"></div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="ghost danger" id="btnSyncKaldir" style="margin-right:auto">Bağlantıyı kaldır</button>
+      <button type="button" data-close>Vazgeç</button>
+      <button type="submit" class="primary">Kaydet ve senkronize et</button>
+    </div>
+  </form>
+</dialog>
+
 <input type="file" id="dosyaYukle" accept=".json,application/json" hidden>
 <div class="toast" id="toast"></div>
 
@@ -337,6 +372,7 @@
     return d;
   }
   function normalle(d) {
+    d.silinenler = d.silinenler || {};
     d.ayarlar.sayac = Object.assign({ P: 1, M: 1, D: 1 }, d.ayarlar.sayac);
     if (!Array.isArray(d.ayarlar.kategoriler) || !d.ayarlar.kategoriler.length) d.ayarlar.kategoriler = VARSAYILAN_KAT.map((k) => ({ ...k }));
     // Ürünlerde olup listede olmayan kategori varsa ekle
@@ -344,10 +380,44 @@
     return d;
   }
   let db = yukle();
+
+  // ---------- Değişiklik izleme (senkronizasyon için) ----------
+  // Her ürünün içeriğini hatırlar; değişen ürüne zaman damgası (g) basar, silinenleri kaydeder.
+  const urunIcerik = (u) => { const { g, ...r } = u; return JSON.stringify(r); };
+  const ORTAK_AYAR = ['dolapKom', 'shopierKom', 'yuvarla', 'sayac', 'kategoriler'];
+  const ayarIcerik = (a) => JSON.stringify(ORTAK_AYAR.map((k) => a[k]));
+  let izler = new Map(), ayarIz = '';
+  function izleriSifirla() {
+    db.silinenler = db.silinenler || {};
+    db.urunler.forEach((u) => { if (!u.g) u.g = u.eklenme || 1; });
+    if (!db.ayarlar.g) db.ayarlar.g = 1;
+    izler = new Map(db.urunler.map((u) => [u.id, { s: urunIcerik(u), g: u.g }]));
+    ayarIz = ayarIcerik(db.ayarlar);
+  }
+  // Cihaz saatleri arasında fark olsa bile yeni değişiklik her zaman öncekinden ileride olsun
+  const sonraki = (eskiG) => Math.max(Date.now(), (eskiG || 0) + 1);
+  function damgala() {
+    let degisti = false;
+    const mevcut = new Set();
+    db.urunler.forEach((u) => {
+      mevcut.add(u.id);
+      const s = urunIcerik(u), iz = izler.get(u.id);
+      if (!iz || iz.s !== s) { u.g = sonraki(iz ? iz.g : u.g); izler.set(u.id, { s, g: u.g }); degisti = true; }
+    });
+    for (const [id, iz] of [...izler.entries()]) if (!mevcut.has(id)) { db.silinenler[id] = sonraki(iz.g); izler.delete(id); degisti = true; }
+    const a = ayarIcerik(db.ayarlar);
+    if (a !== ayarIz) { db.ayarlar.g = sonraki(db.ayarlar.g); ayarIz = a; degisti = true; }
+    return degisti;
+  }
+  izleriSifirla();
+  localStorage.setItem(KEY, JSON.stringify(db));
+
   function kaydet(degisiklik = true) {
     if (degisiklik) db.ayarlar.yedektenSonraDegisiklik = (db.ayarlar.yedektenSonraDegisiklik || 0) + 1;
+    const degisti = damgala();
     localStorage.setItem(KEY, JSON.stringify(db));
     ciz();
+    if (degisti) otoSync();
   }
 
   // ---------- Yardımcılar ----------
@@ -693,6 +763,164 @@
     toast('CSV indirildi');
   }
 
+  // ---------- Senkronizasyon (GitHub gizli depo) ----------
+  const SYNC_KEY = 'dukkan.sync';
+  const DOSYA = 'dukkan.json';
+  const syncAyar = () => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch { return {}; } };
+  const syncKaydet = (s) => localStorage.setItem(SYNC_KEY, JSON.stringify(s));
+  const syncHazir = () => { const s = syncAyar(); return !!(s.repo && s.token); };
+
+  function b64Yaz(str) {
+    const bytes = new TextEncoder().encode(str); let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  const b64Oku = (b) => new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\s/g, '')), (c) => c.charCodeAt(0)));
+
+  function paylasilan(d) {
+    const ayarlar = { g: d.ayarlar.g };
+    ORTAK_AYAR.forEach((k) => { ayarlar[k] = d.ayarlar[k]; });
+    return { surum: 1, ayarlar, urunler: d.urunler, silinenler: d.silinenler || {} };
+  }
+
+  function birlestir(yerel, uzak) {
+    const sil = { ...(uzak.silinenler || {}) };
+    for (const [id, t] of Object.entries(yerel.silinenler || {})) sil[id] = Math.max(sil[id] || 0, t);
+    const harita = new Map();
+    for (const u of [...(uzak.urunler || []), ...yerel.urunler]) {
+      const v = harita.get(u.id);
+      if (!v || (u.g || 0) >= (v.g || 0)) harita.set(u.id, u);
+    }
+    const urunler = [...harita.values()].filter((u) => !(sil[u.id] >= (u.g || 0)));
+    const ya = yerel.ayarlar, ua = uzak.ayarlar || {};
+    const yeni = (ya.g || 0) >= (ua.g || 0) ? ya : ua, eski = yeni === ya ? ua : ya;
+    const ayarlar = { ...ya };
+    ['dolapKom', 'shopierKom', 'yuvarla'].forEach((k) => { if (yeni[k] !== undefined) ayarlar[k] = yeni[k]; });
+    ayarlar.g = Math.max(ya.g || 0, ua.g || 0);
+    ayarlar.sayac = { ...(eski.sayac || {}) };
+    for (const [k, v] of Object.entries(yeni.sayac || {})) ayarlar.sayac[k] = Math.max(ayarlar.sayac[k] || 1, v);
+    const katlar = [...(yeni.kategoriler || [])];
+    (eski.kategoriler || []).forEach((k) => { if (!katlar.some((x) => x.kod === k.kod)) katlar.push(k); });
+    ayarlar.kategoriler = katlar.length ? katlar : VARSAYILAN_KAT.map((k) => ({ ...k }));
+    return { ayarlar, urunler, silinenler: sil };
+  }
+
+  async function gh(yol, secenek = {}) {
+    const s = syncAyar();
+    const r = await fetch(`https://api.github.com/repos/${s.repo}${yol}`, {
+      ...secenek, cache: 'no-store',
+      headers: { Authorization: `Bearer ${s.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(secenek.headers || {}) },
+    });
+    return r;
+  }
+  function hataMesaji(r, yer) {
+    if (r.status === 401) return 'Erişim anahtarı geçersiz ya da süresi dolmuş.';
+    if (r.status === 403) return 'Anahtarın bu depoya yazma izni yok (Contents: Read and write olmalı).';
+    if (r.status === 404) return yer === 'depo' ? 'Depo bulunamadı ya da anahtarın bu depoya erişimi yok.' : 'Dosya bulunamadı.';
+    return `GitHub hatası (${r.status}).`;
+  }
+
+  let syncCalisiyor = false, syncTekrar = false, otoZamanlayici = null;
+  function syncGoster(durum, yazi) {
+    const dot = $('#syncDot'); dot.className = 'syncdot' + (durum ? ' ' + durum : '');
+    $('#syncYazi').textContent = yazi;
+    const s = syncAyar();
+    $('#btnSync').title = s.son ? `Son senkronizasyon: ${new Date(s.son).toLocaleString('tr-TR')}` : 'Senkronize et';
+  }
+  function syncDurumCiz() {
+    if (!syncHazir()) return syncGoster('', 'Senkronize et');
+    const s = syncAyar();
+    if (s.hata) return syncGoster('err', 'Senkronizasyon hatası');
+    syncGoster(s.son ? 'ok' : '', s.son ? 'Senkronize' : 'Senkronize et');
+  }
+  function otoSync() {
+    if (!syncHazir()) return;
+    clearTimeout(otoZamanlayici);
+    otoZamanlayici = setTimeout(() => senkronize(false), 2500);
+  }
+
+  async function senkronize(elle = true) {
+    if (!syncHazir()) { if (elle) syncAc(); return false; }
+    if (syncCalisiyor) { syncTekrar = true; return false; }
+    syncCalisiyor = true;
+    syncGoster('busy', 'Senkronize ediliyor…');
+    const s = syncAyar();
+    try {
+      for (let deneme = 0; deneme < 3; deneme++) {
+        let uzak = { ayarlar: {}, urunler: [], silinenler: {} }, sha;
+        const r = await gh(`/contents/${DOSYA}`);
+        if (r.ok) {
+          const j = await r.json(); sha = j.sha;
+          if (j.content) uzak = JSON.parse(b64Oku(j.content));
+          else if (j.download_url) uzak = await (await gh(`/contents/${DOSYA}`, { headers: { Accept: 'application/vnd.github.raw' } })).json();
+        } else if (r.status === 404) {
+          const depo = await gh('');
+          if (!depo.ok) throw new Error(hataMesaji(depo, 'depo'));
+        } else throw new Error(hataMesaji(r));
+
+        damgala(); // bekleyen yerel değişiklikleri damgala
+        const sonuc = birlestir(db, uzak);
+        const yeniDb = { ...db, ayarlar: sonuc.ayarlar, urunler: sonuc.urunler, silinenler: sonuc.silinenler };
+        const gidecek = JSON.stringify(paylasilan(yeniDb), null, 1);
+        const uzaktaki = sha ? JSON.stringify(paylasilan({ ...uzak, ayarlar: uzak.ayarlar || {}, silinenler: uzak.silinenler || {} }), null, 1) : null;
+
+        if (gidecek !== uzaktaki) {
+          const put = await gh(`/contents/${DOSYA}`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: `Dükkan senkronizasyon ${new Date().toISOString()}`, content: b64Yaz(gidecek), ...(sha ? { sha } : {}) }),
+          });
+          if (put.status === 409 || put.status === 422) continue; // başka cihaz araya girdi, yeniden dene
+          if (!put.ok) throw new Error(hataMesaji(put));
+        }
+        db = normalle(yeniDb);
+        localStorage.setItem(KEY, JSON.stringify(db));
+        izleriSifirla();
+        ciz();
+        syncKaydet({ ...syncAyar(), son: Date.now(), hata: '' });
+        syncDurumCiz();
+        if (elle) toast('Senkronize edildi');
+        return true;
+      }
+      throw new Error('Başka bir cihaz aynı anda yazıyor, birazdan tekrar dene.');
+    } catch (e) {
+      const mesaj = e instanceof TypeError ? 'İnternet bağlantısı yok ya da GitHub\'a ulaşılamadı.' : e.message;
+      syncKaydet({ ...syncAyar(), hata: mesaj });
+      syncDurumCiz();
+      if (elle) toast('Senkronize edilemedi');
+      if ($('#dlgSync').open) $('#syncDurum').textContent = mesaj;
+      else if (elle) alert('Senkronize edilemedi: ' + mesaj);
+      return false;
+    } finally {
+      syncCalisiyor = false;
+      if (syncTekrar) { syncTekrar = false; otoSync(); }
+    }
+  }
+
+  const dlgSync = $('#dlgSync'), frmSync = $('#frmSync');
+  function syncAc() {
+    const s = syncAyar();
+    frmSync.repo.value = s.repo || 'yusufsecilmis27-code/dukkan-veri';
+    frmSync.token.value = s.token || '';
+    $('#syncDurum').textContent = s.hata ? 'Son hata: ' + s.hata : s.son ? `Son senkronizasyon: ${new Date(s.son).toLocaleString('tr-TR')}` : '';
+    $('#btnSyncKaldir').style.display = s.token ? '' : 'none';
+    dlgSync.showModal();
+  }
+  frmSync.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const repo = frmSync.repo.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
+    const token = frmSync.token.value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { $('#syncDurum').textContent = 'Depo "kullanıcı/depo" biçiminde olmalı.'; return; }
+    if (!token) { $('#syncDurum').textContent = 'Erişim anahtarını yapıştır.'; return; }
+    syncKaydet({ repo, token, son: 0, hata: '' });
+    $('#syncDurum').textContent = 'Bağlanıyor…';
+    if (await senkronize(false)) { dlgSync.close(); toast('Bağlandı ve senkronize edildi'); }
+  });
+  $('#btnSyncKaldir').addEventListener('click', () => {
+    if (!confirm('Bu cihazdaki senkronizasyon bağlantısı kaldırılsın mı? Veriler silinmez.')) return;
+    localStorage.removeItem(SYNC_KEY); dlgSync.close(); syncDurumCiz(); toast('Bağlantı kaldırıldı');
+  });
+  $('#btnSync').addEventListener('click', () => senkronize(true));
+
   // ---------- Olaylar ----------
   $('#btnYeniTop').addEventListener('click', () => urunAc(null));
   $('#btnYeniFab').addEventListener('click', () => urunAc(null));
@@ -715,15 +943,25 @@
     else if (a === 'yedek') yedekAl();
     else if (a === 'yukle') $('#dosyaYukle').click();
     else if (a === 'csv') csvAktar();
+    else if (a === 'syncayar') syncAc();
   });
   $('#liste').addEventListener('change', (e) => {
     if (!e.target.classList.contains('kargoSec')) return;
     const u = db.urunler.find((x) => x.id === e.target.dataset.id);
     if (u && u.satis) { u.satis.kargo = e.target.value; kaydet(); toast(`${u.lot} · ${KARGO[u.satis.kargo]}`); }
   });
-  window.addEventListener('storage', (e) => { if (e.key === KEY) { db = yukle(); ciz(); } });
+  window.addEventListener('storage', (e) => {
+    if (e.key === KEY) { db = yukle(); izleriSifirla(); ciz(); }
+    if (e.key === SYNC_KEY) syncDurumCiz();
+  });
+  // Uygulamaya geri dönünce (telefonda başka uygulamadan gelince) güncel veriyi çek
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && syncHazir() && Date.now() - (syncAyar().son || 0) > 20000) senkronize(false);
+  });
 
   ciz();
+  syncDurumCiz();
+  if (syncHazir()) senkronize(false);
 })();
 </script>
 </body>
