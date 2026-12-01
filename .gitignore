@@ -1,0 +1,5 @@
+# Sadece uygulama dosyaları yüklenir; fotoğraflar ve diğer dosyalar bilgisayarda kalır
+*
+!index.html
+!README.md
+!.gitignore
